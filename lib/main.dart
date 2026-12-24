@@ -3,9 +3,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:device_preview/device_preview.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:pawffy/core/networks/dio_client.dart';
 import 'package:pawffy/features/auth/auth_gate_screen.dart';
-import 'package:pawffy/core/config/supabase_config.dart';
 import 'package:flutter_native_splash/flutter_native_splash.dart';
 
 final themeModeProvider = NotifierProvider<ThemeNotifier, ThemeMode>(
@@ -26,15 +25,6 @@ void main() async {
   FlutterNativeSplash.preserve(widgetsBinding: widgetsBinding);
   SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
 
-  if (!SupabaseConfig.useMockAuth &&
-      SupabaseConfig.anonKey != 'YOUR_SUPABASE_ANON_KEY' &&
-      SupabaseConfig.anonKey.isNotEmpty) {
-    await Supabase.initialize(
-      url: SupabaseConfig.url,
-      anonKey: SupabaseConfig.anonKey,
-    );
-  }
-
   runApp(
     DevicePreview(
       enabled: false,
@@ -51,6 +41,7 @@ class PawffyApp extends ConsumerWidget {
     final themeMode = ref.watch(themeModeProvider);
 
     return MaterialApp(
+      navigatorKey: DioClient.navigatorKey,
       title: 'Pawffy',
       useInheritedMediaQuery: true,
       locale: DevicePreview.locale(context),

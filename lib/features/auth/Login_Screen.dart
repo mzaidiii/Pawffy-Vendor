@@ -1,107 +1,18 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:pawffy/main.dart';
-import 'package:pawffy/core/config/supabase_config.dart';
+import 'package:pawffy/features/auth/data/models/auth_api_exception.dart';
 import 'package:pawffy/features/auth/providers/auth_controller.dart';
+import 'package:pawffy/features/auth/utils/phone_utils.dart';
 import 'package:pawffy/features/auth/create_account_screen.dart';
 import 'package:pawffy/features/onboarding/screens/onboarding_flow_screen.dart';
 import 'package:pawffy/features/onboarding/providers/onboarding_provider.dart';
 import 'package:pawffy/features/home/home_screen.dart';
-
-class Country {
-  final String name;
-  final String code;
-  final String dialCode;
-
-  const Country({
-    required this.name,
-    required this.code,
-    required this.dialCode,
-  });
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is Country &&
-          runtimeType == other.runtimeType &&
-          code == other.code &&
-          dialCode == other.dialCode;
-
-  @override
-  int get hashCode => code.hashCode ^ dialCode.hashCode;
-}
-
-const List<Country> _countries = [
-  Country(name: 'United States', code: 'US', dialCode: '+1'),
-  Country(name: 'United Kingdom', code: 'GB', dialCode: '+44'),
-  Country(name: 'Canada', code: 'CA', dialCode: '+1'),
-  Country(name: 'India', code: 'IN', dialCode: '+91'),
-  Country(name: 'Australia', code: 'AU', dialCode: '+61'),
-  Country(name: 'Afghanistan', code: 'AF', dialCode: '+93'),
-  Country(name: 'Albania', code: 'AL', dialCode: '+355'),
-  Country(name: 'Algeria', code: 'DZ', dialCode: '+213'),
-  Country(name: 'Argentina', code: 'AR', dialCode: '+54'),
-  Country(name: 'Austria', code: 'AT', dialCode: '+43'),
-  Country(name: 'Bahrain', code: 'BH', dialCode: '+973'),
-  Country(name: 'Bangladesh', code: 'BD', dialCode: '+880'),
-  Country(name: 'Belgium', code: 'BE', dialCode: '+32'),
-  Country(name: 'Brazil', code: 'BR', dialCode: '+55'),
-  Country(name: 'Chile', code: 'CL', dialCode: '+56'),
-  Country(name: 'China', code: 'CN', dialCode: '+86'),
-  Country(name: 'Colombia', code: 'CO', dialCode: '+57'),
-  Country(name: 'Czech Republic', code: 'CZ', dialCode: '+420'),
-  Country(name: 'Denmark', code: 'DK', dialCode: '+45'),
-  Country(name: 'Egypt', code: 'EG', dialCode: '+20'),
-  Country(name: 'Finland', code: 'FI', dialCode: '+358'),
-  Country(name: 'France', code: 'FR', dialCode: '+33'),
-  Country(name: 'Germany', code: 'DE', dialCode: '+49'),
-  Country(name: 'Greece', code: 'GR', dialCode: '+30'),
-  Country(name: 'Hong Kong', code: 'HK', dialCode: '+852'),
-  Country(name: 'Hungary', code: 'HU', dialCode: '+36'),
-  Country(name: 'Indonesia', code: 'ID', dialCode: '+62'),
-  Country(name: 'Ireland', code: 'IE', dialCode: '+353'),
-  Country(name: 'Israel', code: 'IL', dialCode: '+972'),
-  Country(name: 'Italy', code: 'IT', dialCode: '+39'),
-  Country(name: 'Japan', code: 'JP', dialCode: '+81'),
-  Country(name: 'Jordan', code: 'JO', dialCode: '+962'),
-  Country(name: 'Kenya', code: 'KE', dialCode: '+254'),
-  Country(name: 'Kuwait', code: 'KW', dialCode: '+965'),
-  Country(name: 'Lebanon', code: 'LB', dialCode: '+961'),
-  Country(name: 'Malaysia', code: 'MY', dialCode: '+60'),
-  Country(name: 'Mexico', code: 'MX', dialCode: '+52'),
-  Country(name: 'Morocco', code: 'MA', dialCode: '+212'),
-  Country(name: 'Nepal', code: 'NP', dialCode: '+977'),
-  Country(name: 'Netherlands', code: 'NL', dialCode: '+31'),
-  Country(name: 'New Zealand', code: 'NZ', dialCode: '+64'),
-  Country(name: 'Nigeria', code: 'NG', dialCode: '+234'),
-  Country(name: 'Norway', code: 'NO', dialCode: '+47'),
-  Country(name: 'Oman', code: 'OM', dialCode: '+968'),
-  Country(name: 'Pakistan', code: 'PK', dialCode: '+92'),
-  Country(name: 'Peru', code: 'PE', dialCode: '+51'),
-  Country(name: 'Philippines', code: 'PH', dialCode: '+63'),
-  Country(name: 'Poland', code: 'PL', dialCode: '+48'),
-  Country(name: 'Portugal', code: 'PT', dialCode: '+351'),
-  Country(name: 'Qatar', code: 'QA', dialCode: '+974'),
-  Country(name: 'Romania', code: 'RO', dialCode: '+40'),
-  Country(name: 'Russia', code: 'RU', dialCode: '+7'),
-  Country(name: 'Saudi Arabia', code: 'SA', dialCode: '+966'),
-  Country(name: 'Singapore', code: 'SG', dialCode: '+65'),
-  Country(name: 'South Africa', code: 'ZA', dialCode: '+27'),
-  Country(name: 'South Korea', code: 'KR', dialCode: '+82'),
-  Country(name: 'Spain', code: 'ES', dialCode: '+34'),
-  Country(name: 'Sri Lanka', code: 'LK', dialCode: '+94'),
-  Country(name: 'Sweden', code: 'SE', dialCode: '+46'),
-  Country(name: 'Switzerland', code: 'CH', dialCode: '+41'),
-  Country(name: 'Taiwan', code: 'TW', dialCode: '+886'),
-  Country(name: 'Thailand', code: 'TH', dialCode: '+66'),
-  Country(name: 'Turkey', code: 'TR', dialCode: '+90'),
-  Country(name: 'Ukraine', code: 'UA', dialCode: '+380'),
-  Country(name: 'United Arab Emirates', code: 'AE', dialCode: '+971'),
-  Country(name: 'Vietnam', code: 'VN', dialCode: '+84'),
-];
 
 class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key});
@@ -116,8 +27,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _phoneFocus = FocusNode();
   final _otpFocus = FocusNode();
 
-  Country _selectedCountry = _countries.first;
+  Country _selectedCountry = kCountries.first;
   String _lastSentPhone = '';
+  // Held in memory only — never persisted to secure storage or disk.
+  String? _phoneVerificationToken;
+
+  Timer? _resendTimer;
+  int _resendSeconds = 0;
 
   bool _otpSent = false;
   bool _isLoading = false;
@@ -137,6 +53,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   @override
   void dispose() {
+    _resendTimer?.cancel();
     _phoneFocus.removeListener(_onFocusChange);
     _phoneController.dispose();
     _otpController.dispose();
@@ -145,43 +62,41 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     super.dispose();
   }
 
-  String _flag(String code) => code
-      .toUpperCase()
-      .codeUnits
-      .map((c) => String.fromCharCode(0x1F1E6 + c - 65))
-      .join();
-
-  String _getFullPhoneNumber() {
-    String text = _phoneController.text.trim();
-    text = text.replaceAll(RegExp(r'[\s\-\(\)]'), '');
-    if (text.startsWith('+')) {
-      return text;
-    }
-    if (text.startsWith('0')) {
-      text = text.substring(1);
-    }
-    return '${_selectedCountry.dialCode}$text';
+  void _startResendCooldown(int seconds) {
+    _resendTimer?.cancel();
+    final duration = seconds > 0 ? seconds : 60;
+    setState(() => _resendSeconds = duration);
+    _resendTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_resendSeconds <= 1) {
+        timer.cancel();
+        setState(() => _resendSeconds = 0);
+      } else {
+        setState(() => _resendSeconds--);
+      }
+    });
   }
 
-  String? _validatePhone(String value) {
-    final cleaned = value.replaceAll(RegExp(r'[\s\-\(\)]'), '');
-    if (cleaned.isEmpty) return 'Phone number is required';
-    if (cleaned.startsWith('+')) {
-      if (cleaned.length < 8) return 'Enter a valid phone number';
-      return null;
-    }
-    if (!RegExp(r'^[0-9]+$').hasMatch(cleaned)) {
-      return 'Enter valid digits only';
-    }
-    if (cleaned.length < 6) return 'Phone number is too short';
-    if (cleaned.length > 15) return 'Phone number is too long';
-    return null;
+  void _resetToPhoneStep() {
+    setState(() {
+      _otpSent = false;
+      _phoneVerificationToken = null;
+      _otpController.clear();
+      _otpError = null;
+    });
   }
 
-  String? _validateOtp(String value) {
-    if (value.trim().isEmpty) return 'OTP code is required';
-    if (value.trim().length != 6) return 'OTP must be 6 digits';
-    return null;
+  void _showSnackBar(String message, {required bool isError}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: isError ? AppColors.error : AppColors.success,
+      ),
+    );
   }
 
   void _showTermsDialog(BuildContext context, String title) {
@@ -214,176 +129,151 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     );
   }
 
-  Future<void> _handleSendOtp() async {
-    final error = _validatePhone(_phoneController.text.trim());
-    setState(() => _phoneError = error);
-    if (error != null) return;
+  Future<void> _routeAuthenticatedPartner() async {
+    final onboardingService = ref.read(onboardingServiceProvider);
+    try {
+      final res = await onboardingService.getOnboardingState();
+      final ok = res['success'] as bool? ?? false;
 
-    final fullPhone = _getFullPhoneNumber();
+      if (!mounted) return;
+
+      if (ok && res['data'] != null) {
+        final data = res['data'] as Map<String, dynamic>;
+        final business = data['business'] as Map<String, dynamic>?;
+        final status = business?['verificationStatus']?.toString() ?? 'draft';
+
+        if (status == 'pending' || status == 'verified') {
+          Navigator.pushReplacement(
+            context,
+            MaterialPageRoute(builder: (_) => const HomeScreen()),
+          );
+          return;
+        }
+      }
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(builder: (_) => const OnboardingFlowScreen()),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(builder: (_) => const OnboardingFlowScreen()),
+      );
+    }
+  }
+
+  Future<void> _handleSendOtp({bool isResend = false}) async {
+    if (_resendSeconds > 0 && isResend) return;
+
+    final phoneText = _otpSent && _lastSentPhone.isNotEmpty
+        ? _lastSentPhone
+        : formatToE164(
+            _phoneController.text.trim(),
+            dialCode: _selectedCountry.dialCode,
+          );
+
+    if (!_otpSent) {
+      final error = validatePhoneInput(_phoneController.text.trim());
+      setState(() => _phoneError = error);
+      if (error != null) return;
+    }
 
     setState(() => _isLoading = true);
 
     try {
-      if (SupabaseConfig.useMockAuth) {
-        // Simulated send
-        await Future.delayed(const Duration(seconds: 1));
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Mock OTP Code "123456" sent successfully!'),
-              backgroundColor: AppColors.success,
-            ),
-          );
-          setState(() {
-            _lastSentPhone = fullPhone;
-            _otpSent = true;
-            _isLoading = false;
-          });
-          _otpFocus.requestFocus();
-        }
-      } else {
-        if (SupabaseConfig.anonKey == 'YOUR_SUPABASE_ANON_KEY' ||
-            SupabaseConfig.anonKey.isEmpty) {
-          throw Exception(
-            'Please configure your Supabase Anon Key in supabase_config.dart',
-          );
-        }
-        await Supabase.instance.client.auth.signInWithOtp(phone: fullPhone);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Verification code sent to your phone!'),
-              backgroundColor: AppColors.success,
-            ),
-          );
-          setState(() {
-            _lastSentPhone = fullPhone;
-            _otpSent = true;
-            _isLoading = false;
-          });
-          _otpFocus.requestFocus();
-        }
+      final msg = await ref
+          .read(authControllerProvider.notifier)
+          .sendOtp(phone: phoneText);
+
+      if (!mounted) return;
+
+      _showSnackBar(msg, isError: false);
+      setState(() {
+        _lastSentPhone = phoneText;
+        _phoneVerificationToken = null; // New send invalidates previous token
+        _otpSent = true;
+        _otpController.clear();
+        _otpError = null;
+      });
+      _startResendCooldown(60);
+      _otpFocus.requestFocus();
+    } on AuthApiException catch (e) {
+      if (!mounted) return;
+      if (e.isRateLimited && e.retryAfterSeconds != null) {
+        _startResendCooldown(e.retryAfterSeconds!);
       }
+      _showSnackBar(e.message, isError: true);
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to send OTP: $e'),
-            backgroundColor: AppColors.error,
-          ),
-        );
-        setState(() => _isLoading = false);
-      }
+      if (!mounted) return;
+      _showSnackBar(
+        e.toString().replaceFirst('Exception: ', ''),
+        isError: true,
+      );
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
   Future<void> _handleVerifyAndLogin() async {
-    final otp = _otpController.text.trim();
-    final error = _validateOtp(otp);
-    setState(() => _otpError = error);
-    if (error != null) return;
+    String? verificationToken = _phoneVerificationToken;
+
+    if (verificationToken == null) {
+      final otp = _otpController.text.trim();
+      final error = validateOtpCode(otp);
+      setState(() => _otpError = error);
+      if (error != null) return;
+    }
 
     setState(() => _isLoading = true);
 
     try {
-      String? accessToken;
-
-      if (SupabaseConfig.useMockAuth) {
-        await Future.delayed(const Duration(seconds: 1));
-        if (otp == '123456') {
-          accessToken = 'mock_access_token_supabase_session_login_2026';
-        } else {
-          throw Exception('Invalid OTP code. Use "123456"');
-        }
-      } else {
-        if (SupabaseConfig.anonKey == 'YOUR_SUPABASE_ANON_KEY' ||
-            SupabaseConfig.anonKey.isEmpty) {
-          throw Exception(
-            'Please configure your Supabase Anon Key in supabase_config.dart',
-          );
-        }
+      if (verificationToken == null) {
         final phone = _lastSentPhone.isNotEmpty
             ? _lastSentPhone
-            : _getFullPhoneNumber();
-        final response = await Supabase.instance.client.auth.verifyOTP(
-          type: OtpType.sms,
-          phone: phone,
-          token: otp,
-        );
-        accessToken = response.session?.accessToken;
-        if (accessToken == null) {
-          throw Exception(
-            'Verification succeeded but no session token was found.',
-          );
-        }
+            : formatToE164(
+                _phoneController.text.trim(),
+                dialCode: _selectedCountry.dialCode,
+              );
+        verificationToken = await ref
+            .read(authControllerProvider.notifier)
+            .verifyOtp(phone: phone, otp: _otpController.text.trim());
+        _phoneVerificationToken = verificationToken;
       }
 
-      final success = await ref
+      final response = await ref
           .read(authControllerProvider.notifier)
-          .login(accessToken: accessToken);
+          .login(phoneVerificationToken: verificationToken);
+
+      _phoneVerificationToken = null;
 
       if (!mounted) return;
 
-      if (success) {
-        final onboardingService = ref.read(onboardingServiceProvider);
-        try {
-          final res = await onboardingService.getOnboardingState();
-          final ok = res['success'] as bool? ?? false;
-
-          if (ok && res['data'] != null) {
-            final data = res['data'] as Map<String, dynamic>;
-            final business = data['business'] as Map<String, dynamic>?;
-            final status =
-                business?['verificationStatus']?.toString() ?? 'draft';
-
-            if (!mounted) return;
-
-            if (status == 'pending' || status == 'verified') {
-              Navigator.pushReplacement(
-                context,
-                MaterialPageRoute(builder: (_) => const HomeScreen()),
-              );
-            } else {
-              Navigator.pushReplacement(
-                context,
-                MaterialPageRoute(builder: (_) => const OnboardingFlowScreen()),
-              );
-            }
-          } else {
-            Navigator.pushReplacement(
-              context,
-              MaterialPageRoute(builder: (_) => const OnboardingFlowScreen()),
-            );
-          }
-        } catch (e) {
-          if (!mounted) return;
-          Navigator.pushReplacement(
-            context,
-            MaterialPageRoute(builder: (_) => const OnboardingFlowScreen()),
-          );
-        }
+      if (response.user.role == 'partner') {
+        await _routeAuthenticatedPartner();
       } else {
-        final authState = ref.read(authControllerProvider);
-        final errorMsg = authState.hasError
-            ? authState.error.toString().replaceFirst('Exception: ', '')
-            : 'Login failed';
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(errorMsg), backgroundColor: AppColors.error),
+        _resetToPhoneStep();
+        _showSnackBar(
+          'This phone number is registered as a customer account. Please sign in with a partner account.',
+          isError: true,
         );
       }
+    } on AuthApiException catch (e) {
+      if (!mounted) return;
+      if (e.isUnauthorized || e.isTooManyOtpAttempts) {
+        _resetToPhoneStep();
+      } else if (e.isRateLimited && e.retryAfterSeconds != null) {
+        _startResendCooldown(e.retryAfterSeconds!);
+      }
+      _showSnackBar(e.message, isError: true);
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Verification failed: $e'),
-            backgroundColor: AppColors.error,
-          ),
-        );
-      }
+      if (!mounted) return;
+      _showSnackBar(
+        e.toString().replaceFirst('Exception: ', ''),
+        isError: true,
+      );
     } finally {
-      if (mounted) {
-        setState(() => _isLoading = false);
-      }
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -481,11 +371,15 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     icon: Icons.lock_outline,
                     errorText: _otpError,
                     keyboardType: TextInputType.number,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.digitsOnly,
+                      LengthLimitingTextInputFormatter(6),
+                    ],
                     isDark: isDark,
                     onChanged: (_) {
                       if (_otpError != null) {
                         setState(
-                          () => _otpError = _validateOtp(_otpController.text),
+                          () => _otpError = validateOtpCode(_otpController.text),
                         );
                       }
                     },
@@ -495,25 +389,38 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 ],
 
                 if (_otpSent)
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: GestureDetector(
-                      onTap: _isLoading
-                          ? null
-                          : () => setState(() {
-                              _otpSent = false;
-                              _otpController.clear();
-                              _otpError = null;
-                            }),
-                      child: Text(
-                        'Change phone number?',
-                        style: GoogleFonts.barlow(
-                          color: const Color(0xFFE85D04),
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      GestureDetector(
+                        onTap: (_isLoading || _resendSeconds > 0)
+                            ? null
+                            : () => _handleSendOtp(isResend: true),
+                        child: Text(
+                          _resendSeconds > 0
+                              ? 'Resend code in ${_resendSeconds}s'
+                              : 'Resend OTP',
+                          style: GoogleFonts.barlow(
+                            color: _resendSeconds > 0
+                                ? Colors.grey
+                                : const Color(0xFFE85D04),
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
-                    ),
+                      GestureDetector(
+                        onTap: _isLoading ? null : _resetToPhoneStep,
+                        child: Text(
+                          'Change phone number?',
+                          style: GoogleFonts.barlow(
+                            color: const Color(0xFFE85D04),
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
 
                 const SizedBox(height: 22),
@@ -521,7 +428,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 ElevatedButton(
                   onPressed: _isLoading
                       ? null
-                      : (_otpSent ? _handleVerifyAndLogin : _handleSendOtp),
+                      : (!_otpSent && _resendSeconds > 0
+                          ? null
+                          : (_otpSent
+                              ? _handleVerifyAndLogin
+                              : _handleSendOtp)),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: const Color(0xFFE85D04),
                     foregroundColor: Colors.white,
@@ -546,7 +457,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
                             Text(
-                              _otpSent ? 'VERIFY & LOGIN' : 'SEND OTP',
+                              _otpSent
+                                  ? 'VERIFY & LOGIN'
+                                  : (_resendSeconds > 0
+                                      ? 'WAIT ${_resendSeconds}S'
+                                      : 'SEND OTP'),
                               style: GoogleFonts.barlow(
                                 fontSize: 16,
                                 fontWeight: FontWeight.w700,
@@ -672,8 +587,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               color: _phoneError != null
                   ? Colors.redAccent
                   : (_phoneFocus.hasFocus
-                        ? const Color(0xFFE85D04)
-                        : Colors.transparent),
+                      ? const Color(0xFFE85D04)
+                      : Colors.transparent),
               width: _phoneError != null ? 1.2 : 1.5,
             ),
           ),
@@ -693,11 +608,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     color: Colors.grey,
                     size: 18,
                   ),
-                  items: _countries.map((country) {
+                  items: kCountries.map((country) {
                     return DropdownMenuItem<Country>(
                       value: country,
                       child: Text(
-                        '${_flag(country.code)}  ${country.dialCode}',
+                        '${countryFlag(country.code)}  ${country.dialCode}',
                         style: GoogleFonts.barlow(
                           color: Colors.white,
                           fontSize: 14,
@@ -750,7 +665,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   onChanged: (_) {
                     if (_phoneError != null) {
                       setState(() {
-                        _phoneError = _validatePhone(
+                        _phoneError = validatePhoneInput(
                           _phoneController.text.trim(),
                         );
                       });
@@ -795,6 +710,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     String? errorText,
     bool readOnly = false,
     TextInputType? keyboardType,
+    List<TextInputFormatter>? inputFormatters,
     ValueChanged<String>? onChanged,
     ValueChanged<String>? onSubmitted,
   }) {
@@ -812,6 +728,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           focusNode: focusNode,
           readOnly: readOnly,
           keyboardType: keyboardType,
+          inputFormatters: inputFormatters,
           textInputAction: TextInputAction.done,
           style: GoogleFonts.barlow(color: textColor),
           onChanged: onChanged,

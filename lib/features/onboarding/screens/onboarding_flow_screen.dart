@@ -6,7 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:pawffy/features/onboarding/providers/onboarding_controller.dart';
 import 'package:pawffy/features/home/home_screen.dart';
 import 'package:pawffy/core/utils/image_picker_helper.dart';
-import 'package:pawffy/features/auth/providers/auth_controller.dart';
+import 'package:pawffy/features/auth/providers/auth_provider.dart';
 import 'package:pawffy/features/auth/Login_Screen.dart';
 import 'package:pawffy/core/Storage/storage_service.dart';
 import 'package:pawffy/features/onboarding/providers/onboarding_provider.dart';
@@ -484,9 +484,7 @@ class _OnboardingFlowScreenState extends ConsumerState<OnboardingFlowScreen> {
     final token = await StorageService.getToken();
     if (token != null) {
       try {
-        await ref
-            .read(authControllerProvider.notifier)
-            .forgotPassword(email: ''); // just placeholder or force clear
+        await ref.read(authServiceProvider).logout(token);
       } catch (_) {}
     }
     await StorageService.clearAll();

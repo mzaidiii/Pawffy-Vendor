@@ -1,8 +1,9 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:pawffy/core/Storage/storage_service.dart';
-import 'auth_provider.dart';
+import 'package:pawffy/features/auth/data/models/auth_response_model.dart';
 import 'package:pawffy/features/auth/data/models/user_model.dart';
+import 'auth_provider.dart';
 
 final authControllerProvider = AsyncNotifierProvider<AuthController, void>(
   AuthController.new,
@@ -12,32 +13,49 @@ class AuthController extends AsyncNotifier<void> {
   @override
   Future<void> build() async {}
 
-  Future<bool> login({required String accessToken}) async {
+  Future<String> sendOtp({required String phone}) {
+    final authService = ref.read(authServiceProvider);
+    return authService.sendOtp(phone: phone);
+  }
+
+  Future<String> verifyOtp({required String phone, required String otp}) {
+    final authService = ref.read(authServiceProvider);
+    return authService.verifyOtp(phone: phone, otp: otp);
+  }
+
+  Future<AuthResponseModel> login({
+    required String phoneVerificationToken,
+    String? name,
+    String? email,
+  }) async {
     state = const AsyncLoading();
 
     try {
       final authService = ref.read(authServiceProvider);
 
       final response = await authService.login(
-        accessToken: accessToken,
+        phoneVerificationToken: phoneVerificationToken,
+        name: name,
+        email: email,
       );
 
-      await StorageService.saveToken(response.token);
-      await StorageService.saveUserId(response.user.id);
+      if (response.user.role == 'partner') {
+        await StorageService.saveToken(response.token);
+        await StorageService.saveUserId(response.user.id);
+      }
 
       state = const AsyncData(null);
-
-      return true;
+      return response;
     } catch (e, stack) {
       state = AsyncError(e, stack);
-      return false;
+      rethrow;
     }
   }
 
-  Future<bool> register({
+  Future<AuthResponseModel> register({
     required String name,
     required String email,
-    required String accessToken,
+    required String phoneVerificationToken,
     required bool acceptTerms,
   }) async {
     state = const AsyncLoading();
@@ -48,7 +66,7 @@ class AuthController extends AsyncNotifier<void> {
       final response = await authService.register(
         name: name,
         email: email,
-        accessToken: accessToken,
+        phoneVerificationToken: phoneVerificationToken,
         acceptTerms: acceptTerms,
       );
 
@@ -56,11 +74,10 @@ class AuthController extends AsyncNotifier<void> {
       await StorageService.saveUserId(response.user.id);
 
       state = const AsyncData(null);
-
-      return true;
+      return response;
     } catch (e, stack) {
       state = AsyncError(e, stack);
-      return false;
+      rethrow;
     }
   }
 

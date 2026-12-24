@@ -1,11 +1,16 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:pawffy/main.dart';
-import 'package:pawffy/core/config/supabase_config.dart';
+import 'package:pawffy/features/auth/data/models/auth_api_exception.dart';
 import 'package:pawffy/features/auth/providers/auth_controller.dart';
+import 'package:pawffy/features/auth/utils/phone_utils.dart';
+import 'package:pawffy/features/onboarding/providers/onboarding_provider.dart';
 import 'package:pawffy/features/onboarding/screens/onboarding_flow_screen.dart';
+import 'package:pawffy/features/home/home_screen.dart';
 
 class CreateAccountScreen extends ConsumerStatefulWidget {
   const CreateAccountScreen({super.key});
@@ -26,6 +31,15 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
   final _phoneFocus = FocusNode();
   final _otpFocus = FocusNode();
 
+  Country _selectedCountry = kCountries.first;
+  String _lastSentPhone = '';
+  // Held in memory only — never persisted to secure storage or disk.
+  String? _phoneVerificationToken;
+  bool _emailConflictPending = false;
+
+  Timer? _resendTimer;
+  int _resendSeconds = 0;
+
   bool _acceptTerms = false;
   bool _otpSent = false;
   bool _isLoading = false;
@@ -36,7 +50,19 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
   String? _otpError;
 
   @override
+  void initState() {
+    super.initState();
+    _phoneFocus.addListener(_onPhoneFocusChange);
+  }
+
+  void _onPhoneFocusChange() {
+    if (mounted) setState(() {});
+  }
+
+  @override
   void dispose() {
+    _resendTimer?.cancel();
+    _phoneFocus.removeListener(_onPhoneFocusChange);
     _nameController.dispose();
     _emailController.dispose();
     _phoneController.dispose();
@@ -48,37 +74,60 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
     super.dispose();
   }
 
+  void _startResendCooldown(int seconds) {
+    _resendTimer?.cancel();
+    final duration = seconds > 0 ? seconds : 60;
+    setState(() => _resendSeconds = duration);
+    _resendTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_resendSeconds <= 1) {
+        timer.cancel();
+        setState(() => _resendSeconds = 0);
+      } else {
+        setState(() => _resendSeconds--);
+      }
+    });
+  }
+
+  void _resetToDetailsStep() {
+    setState(() {
+      _otpSent = false;
+      _phoneVerificationToken = null;
+      _emailConflictPending = false;
+      _otpController.clear();
+      _otpError = null;
+    });
+  }
+
+  void _showSnackBar(String message, {required bool isError}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: isError ? AppColors.error : AppColors.success,
+      ),
+    );
+  }
+
   String? _validateName(String value) {
     if (value.trim().isEmpty) return 'Full name is required';
     return null;
   }
 
   String? _validateEmail(String value) {
-    if (value.isEmpty) return 'Email is required';
+    if (value.trim().isEmpty) return 'Email is required';
     final emailRegex = RegExp(r'^[\w\.\+\-]+@([\w\-]+\.)+[\w\-]{2,}$');
-    if (!emailRegex.hasMatch(value)) return 'Enter a valid email address';
-    return null;
-  }
-
-  String? _validatePhone(String value) {
-    if (value.trim().isEmpty) return 'Phone number is required';
-    if (!value.startsWith('+')) {
-      return 'Must start with + and country code (e.g. +1)';
-    }
-    if (value.length < 10) return 'Enter a valid phone number';
-    return null;
-  }
-
-  String? _validateOtp(String value) {
-    if (value.trim().isEmpty) return 'OTP code is required';
-    if (value.trim().length != 6) return 'OTP must be 6 digits';
+    if (!emailRegex.hasMatch(value.trim())) return 'Enter a valid email address';
     return null;
   }
 
   bool _validateInitialInputs() {
     final nameErr = _validateName(_nameController.text);
     final emailErr = _validateEmail(_emailController.text.trim());
-    final phoneErr = _validatePhone(_phoneController.text);
+    final phoneErr = validatePhoneInput(_phoneController.text.trim());
 
     setState(() {
       _nameError = nameErr;
@@ -91,11 +140,9 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
     }
 
     if (!_acceptTerms) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('You must accept the terms and conditions'),
-          backgroundColor: Colors.redAccent,
-        ),
+      _showSnackBar(
+        'You must accept the terms and conditions',
+        isError: true,
       );
       return false;
     }
@@ -103,143 +150,202 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
     return true;
   }
 
-  Future<void> _handleSendOtp() async {
-    if (!_validateInitialInputs()) return;
+  Future<void> _routeAuthenticatedPartner() async {
+    final onboardingService = ref.read(onboardingServiceProvider);
+    try {
+      final res = await onboardingService.getOnboardingState();
+      final ok = res['success'] as bool? ?? false;
+
+      if (!mounted) return;
+
+      if (ok && res['data'] != null) {
+        final data = res['data'] as Map<String, dynamic>;
+        final business = data['business'] as Map<String, dynamic>?;
+        final status = business?['verificationStatus']?.toString() ?? 'draft';
+
+        if (status == 'pending' || status == 'verified') {
+          Navigator.pushAndRemoveUntil(
+            context,
+            MaterialPageRoute(builder: (_) => const HomeScreen()),
+            (route) => false,
+          );
+          return;
+        }
+      }
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(builder: (_) => const OnboardingFlowScreen()),
+        (route) => false,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(builder: (_) => const OnboardingFlowScreen()),
+        (route) => false,
+      );
+    }
+  }
+
+  Future<void> _handleSendOtp({bool isResend = false}) async {
+    if (_resendSeconds > 0 && isResend) return;
+
+    if (!_otpSent && !_validateInitialInputs()) return;
+
+    final phone = _otpSent && _lastSentPhone.isNotEmpty
+        ? _lastSentPhone
+        : formatToE164(
+            _phoneController.text.trim(),
+            dialCode: _selectedCountry.dialCode,
+          );
 
     setState(() => _isLoading = true);
-    final phone = _phoneController.text.trim();
 
     try {
-      if (SupabaseConfig.useMockAuth) {
-        await Future.delayed(const Duration(seconds: 1));
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Mock OTP Code "123456" sent successfully!'),
-              backgroundColor: AppColors.success,
-            ),
-          );
-          setState(() {
-            _otpSent = true;
-            _isLoading = false;
-          });
-          _otpFocus.requestFocus();
-        }
-      } else {
-        if (SupabaseConfig.anonKey == 'YOUR_SUPABASE_ANON_KEY' ||
-            SupabaseConfig.anonKey.isEmpty) {
-          throw Exception(
-            'Please configure your Supabase Anon Key in supabase_config.dart',
-          );
-        }
-        await Supabase.instance.client.auth.signInWithOtp(phone: phone);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Verification code sent to your phone!'),
-              backgroundColor: AppColors.success,
-            ),
-          );
-          setState(() {
-            _otpSent = true;
-            _isLoading = false;
-          });
-          _otpFocus.requestFocus();
-        }
+      final msg = await ref
+          .read(authControllerProvider.notifier)
+          .sendOtp(phone: phone);
+
+      if (!mounted) return;
+
+      _showSnackBar(msg, isError: false);
+      setState(() {
+        _lastSentPhone = phone;
+        _phoneVerificationToken = null; // New send invalidates previous token
+        _emailConflictPending = false;
+        _otpSent = true;
+        _otpController.clear();
+        _otpError = null;
+      });
+      _startResendCooldown(60);
+      _otpFocus.requestFocus();
+    } on AuthApiException catch (e) {
+      if (!mounted) return;
+      if (e.isRateLimited && e.retryAfterSeconds != null) {
+        _startResendCooldown(e.retryAfterSeconds!);
       }
+      _showSnackBar(e.message, isError: true);
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to send OTP: $e'),
-            backgroundColor: AppColors.error,
-          ),
-        );
-        setState(() => _isLoading = false);
-      }
+      if (!mounted) return;
+      _showSnackBar(
+        e.toString().replaceFirst('Exception: ', ''),
+        isError: true,
+      );
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
   Future<void> _handleVerifyAndRegister() async {
-    final otp = _otpController.text.trim();
-    final error = _validateOtp(otp);
-    setState(() => _otpError = error);
-    if (error != null) return;
+    final name = _nameController.text.trim();
+    final email = _emailController.text.trim();
+
+    if (_emailConflictPending) {
+      final emailErr = _validateEmail(email);
+      setState(() => _emailError = emailErr);
+      if (emailErr != null) return;
+    }
+
+    String? verificationToken = _phoneVerificationToken;
+
+    if (verificationToken == null) {
+      final otp = _otpController.text.trim();
+      final error = validateOtpCode(otp);
+      setState(() => _otpError = error);
+      if (error != null) return;
+    }
 
     setState(() => _isLoading = true);
 
     try {
-      String? accessToken;
-
-      if (SupabaseConfig.useMockAuth) {
-        await Future.delayed(const Duration(seconds: 1));
-        if (otp == '123456') {
-          accessToken = 'mock_access_token_supabase_session_register_2026';
-        } else {
-          throw Exception('Invalid OTP code. Use "123456"');
-        }
-      } else {
-        if (SupabaseConfig.anonKey == 'YOUR_SUPABASE_ANON_KEY' ||
-            SupabaseConfig.anonKey.isEmpty) {
-          throw Exception(
-            'Please configure your Supabase Anon Key in supabase_config.dart',
-          );
-        }
-        final phone = _phoneController.text.trim();
-        final response = await Supabase.instance.client.auth.verifyOTP(
-          type: OtpType.sms,
-          phone: phone,
-          token: otp,
-        );
-        accessToken = response.session?.accessToken;
-        if (accessToken == null) {
-          throw Exception(
-            'Verification succeeded but no session token was found.',
-          );
-        }
+      // Step 2: Verify OTP to get single-use in-memory phoneVerificationToken.
+      if (verificationToken == null) {
+        final phone = _lastSentPhone.isNotEmpty
+            ? _lastSentPhone
+            : formatToE164(
+                _phoneController.text.trim(),
+                dialCode: _selectedCountry.dialCode,
+              );
+        verificationToken = await ref
+            .read(authControllerProvider.notifier)
+            .verifyOtp(phone: phone, otp: _otpController.text.trim());
+        _phoneVerificationToken = verificationToken;
       }
 
-      final name = _nameController.text.trim();
-      final email = _emailController.text.trim();
-
-      final success = await ref
-          .read(authControllerProvider.notifier)
-          .register(
+      // Step 3b: Brand-new vendor calls /api/auth/vendor/register directly.
+      // Never call /api/auth/session before register for a new vendor.
+      await ref.read(authControllerProvider.notifier).register(
             name: name,
             email: email,
-            accessToken: accessToken,
+            phoneVerificationToken: verificationToken,
             acceptTerms: _acceptTerms,
           );
 
+      _phoneVerificationToken = null;
+      _emailConflictPending = false;
+
       if (!mounted) return;
 
-      if (success) {
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(builder: (_) => const OnboardingFlowScreen()),
-        );
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(builder: (_) => const OnboardingFlowScreen()),
+        (route) => false,
+      );
+    } on AuthApiException catch (e) {
+      if (!mounted) return;
+
+      if (e.isEmailConflict) {
+        // Phone proof is still valid — keep _phoneVerificationToken and let user retry with another email.
+        setState(() {
+          _emailConflictPending = true;
+          _emailError = e.message;
+        });
+        _emailFocus.requestFocus();
+        _showSnackBar(e.message, isError: true);
+      } else if (e.isPhoneConflict && _phoneVerificationToken != null) {
+        // Phone already exists — consume the same phoneVerificationToken via /api/auth/session.
+        try {
+          final sessionRes = await ref
+              .read(authControllerProvider.notifier)
+              .login(phoneVerificationToken: _phoneVerificationToken!);
+          _phoneVerificationToken = null;
+          _emailConflictPending = false;
+
+          if (!mounted) return;
+
+          if (sessionRes.user.role == 'partner') {
+            await _routeAuthenticatedPartner();
+          } else {
+            _resetToDetailsStep();
+            _showSnackBar(
+              'This phone number is already registered as a customer account. Please use a different phone number.',
+              isError: true,
+            );
+          }
+        } on AuthApiException catch (sessionErr) {
+          if (!mounted) return;
+          if (sessionErr.isUnauthorized) {
+            _resetToDetailsStep();
+          }
+          _showSnackBar(sessionErr.message, isError: true);
+        }
+      } else if (e.isUnauthorized || e.isTooManyOtpAttempts) {
+        _resetToDetailsStep();
+        _showSnackBar(e.message, isError: true);
+      } else if (e.isRateLimited && e.retryAfterSeconds != null) {
+        _startResendCooldown(e.retryAfterSeconds!);
+        _showSnackBar(e.message, isError: true);
       } else {
-        final authState = ref.read(authControllerProvider);
-        final errorMsg = authState.hasError
-            ? authState.error.toString().replaceFirst('Exception: ', '')
-            : 'Registration failed';
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(errorMsg), backgroundColor: AppColors.error),
-        );
+        _showSnackBar(e.message, isError: true);
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Verification failed: $e'),
-            backgroundColor: AppColors.error,
-          ),
-        );
-      }
+      if (!mounted) return;
+      _showSnackBar(
+        e.toString().replaceFirst('Exception: ', ''),
+        isError: true,
+      );
     } finally {
-      if (mounted) {
-        setState(() => _isLoading = false);
-      }
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -328,7 +434,7 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
                 ),
                 const SizedBox(height: 14),
 
-                // Email field
+                // Email field (stays editable if email 409 conflict occurred)
                 _buildTextField(
                   controller: _emailController,
                   focusNode: _emailFocus,
@@ -337,7 +443,7 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
                   errorText: _emailError,
                   keyboardType: TextInputType.emailAddress,
                   isDark: isDark,
-                  readOnly: _otpSent && !_isLoading,
+                  readOnly: _otpSent && !_emailConflictPending && !_isLoading,
                   onChanged: (_) {
                     if (_emailError != null) {
                       setState(
@@ -346,40 +452,25 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
                       );
                     }
                   },
-                  onSubmitted: (_) => _phoneFocus.requestFocus(),
+                  onSubmitted: (_) {
+                    if (_emailConflictPending) {
+                      _handleVerifyAndRegister();
+                    } else {
+                      _phoneFocus.requestFocus();
+                    }
+                  },
                 ),
                 const SizedBox(height: 14),
 
-                // Phone field
-                _buildTextField(
-                  controller: _phoneController,
-                  focusNode: _phoneFocus,
-                  hint: 'Phone Number (e.g. +15551234567)',
-                  icon: Icons.phone,
-                  errorText: _phoneError,
-                  keyboardType: TextInputType.phone,
+                // Phone field with country dropdown
+                _buildPhoneField(
                   isDark: isDark,
                   readOnly: _otpSent && !_isLoading,
-                  onChanged: (_) {
-                    if (_phoneError != null) {
-                      setState(
-                        () =>
-                            _phoneError = _validatePhone(_phoneController.text),
-                      );
-                    }
-                  },
-                  onSubmitted: (_) {
-                    if (!_otpSent) {
-                      _handleSendOtp();
-                    } else {
-                      _otpFocus.requestFocus();
-                    }
-                  },
                 ),
                 const SizedBox(height: 14),
 
                 // OTP verification code field (revealed once OTP is sent)
-                if (_otpSent) ...[
+                if (_otpSent && !_emailConflictPending) ...[
                   _buildTextField(
                     controller: _otpController,
                     focusNode: _otpFocus,
@@ -387,11 +478,15 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
                     icon: Icons.lock_outline,
                     errorText: _otpError,
                     keyboardType: TextInputType.number,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.digitsOnly,
+                      LengthLimitingTextInputFormatter(6),
+                    ],
                     isDark: isDark,
                     onChanged: (_) {
                       if (_otpError != null) {
                         setState(
-                          () => _otpError = _validateOtp(_otpController.text),
+                          () => _otpError = validateOtpCode(_otpController.text),
                         );
                       }
                     },
@@ -401,24 +496,51 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
                 ],
 
                 if (_otpSent)
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: GestureDetector(
-                      onTap: _isLoading
-                          ? null
-                          : () => setState(() => _otpSent = false),
-                      child: Text(
-                        'Change details?',
-                        style: GoogleFonts.barlow(
-                          color: const Color(0xFFE85D04),
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      if (!_emailConflictPending)
+                        GestureDetector(
+                          onTap: (_isLoading || _resendSeconds > 0)
+                              ? null
+                              : () => _handleSendOtp(isResend: true),
+                          child: Text(
+                            _resendSeconds > 0
+                                ? 'Resend code in ${_resendSeconds}s'
+                                : 'Resend OTP',
+                            style: GoogleFonts.barlow(
+                              color: _resendSeconds > 0
+                                  ? Colors.grey
+                                  : const Color(0xFFE85D04),
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        )
+                      else
+                        Text(
+                          'Phone verified — enter a different email',
+                          style: GoogleFonts.barlow(
+                            color: AppColors.success,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      GestureDetector(
+                        onTap: _isLoading ? null : _resetToDetailsStep,
+                        child: Text(
+                          'Change details?',
+                          style: GoogleFonts.barlow(
+                            color: const Color(0xFFE85D04),
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
-                    ),
+                    ],
                   ),
 
-                const SizedBox(height: 10),
+                const SizedBox(height: 14),
 
                 // Terms Acceptance Checkbox
                 Row(
@@ -430,7 +552,8 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
                         value: _acceptTerms,
                         onChanged: (_otpSent && !_isLoading)
                             ? null
-                            : (val) => setState(() => _acceptTerms = val!),
+                            : (val) =>
+                                setState(() => _acceptTerms = val ?? false),
                         activeColor: const Color(0xFFE85D04),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(4),
@@ -480,13 +603,17 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
                 ElevatedButton(
                   onPressed: _isLoading
                       ? null
-                      : (_otpSent ? _handleVerifyAndRegister : _handleSendOtp),
+                      : (!_otpSent && _resendSeconds > 0
+                          ? null
+                          : (_otpSent
+                              ? _handleVerifyAndRegister
+                              : _handleSendOtp)),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: const Color(0xFFE85D04),
                     foregroundColor: Colors.white,
                     disabledBackgroundColor: const Color(
                       0xFFE85D04,
-                    ).withOpacity(0.6),
+                    ).withValues(alpha: 0.6),
                     minimumSize: const Size(double.infinity, 52),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(30),
@@ -505,7 +632,13 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
                             Text(
-                              _otpSent ? 'VERIFY & REGISTER' : 'SEND OTP',
+                              _emailConflictPending
+                                  ? 'RETRY REGISTRATION'
+                                  : (_otpSent
+                                      ? 'VERIFY & REGISTER'
+                                      : (_resendSeconds > 0
+                                          ? 'WAIT ${_resendSeconds}S'
+                                          : 'SEND OTP')),
                               style: GoogleFonts.barlow(
                                 fontSize: 16,
                                 fontWeight: FontWeight.w700,
@@ -553,6 +686,136 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
     );
   }
 
+  Widget _buildPhoneField({required bool isDark, bool readOnly = false}) {
+    final fillColor = isDark
+        ? const Color(0xFF232323)
+        : const Color(0xFFF2F2F2);
+    final textColor = isDark ? Colors.white : Colors.black87;
+    final hintColor = Colors.grey;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          decoration: BoxDecoration(
+            color: fillColor,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: _phoneError != null
+                  ? Colors.redAccent
+                  : (_phoneFocus.hasFocus
+                      ? const Color(0xFFE85D04)
+                      : Colors.transparent),
+              width: _phoneError != null ? 1.2 : 1.5,
+            ),
+          ),
+          padding: const EdgeInsets.only(left: 12, right: 12),
+          child: Row(
+            children: [
+              DropdownButtonHideUnderline(
+                child: DropdownButton<Country>(
+                  value: _selectedCountry,
+                  isDense: true,
+                  dropdownColor: const Color(0xFF232323),
+                  borderRadius: BorderRadius.circular(12),
+                  menuMaxHeight: 350,
+                  icon: const Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    color: Colors.grey,
+                    size: 18,
+                  ),
+                  items: kCountries.map((country) {
+                    return DropdownMenuItem<Country>(
+                      value: country,
+                      child: Text(
+                        '${countryFlag(country.code)}  ${country.dialCode}',
+                        style: GoogleFonts.barlow(
+                          color: Colors.white,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                  onChanged: readOnly
+                      ? null
+                      : (val) {
+                          if (val != null) {
+                            setState(() => _selectedCountry = val);
+                          }
+                        },
+                ),
+              ),
+              Container(
+                height: 22,
+                width: 1,
+                color: Colors.grey.withValues(alpha: 0.3),
+                margin: const EdgeInsets.symmetric(horizontal: 10),
+              ),
+              Expanded(
+                child: TextField(
+                  controller: _phoneController,
+                  focusNode: _phoneFocus,
+                  readOnly: readOnly,
+                  keyboardType: TextInputType.phone,
+                  textInputAction: TextInputAction.done,
+                  style: GoogleFonts.barlow(color: textColor, fontSize: 14),
+                  decoration: InputDecoration(
+                    hintText: 'Phone number',
+                    hintStyle: GoogleFonts.barlow(
+                      color: hintColor,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w400,
+                    ),
+                    filled: false,
+                    fillColor: Colors.transparent,
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    disabledBorder: InputBorder.none,
+                    errorBorder: InputBorder.none,
+                    focusedErrorBorder: InputBorder.none,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 16),
+                  ),
+                  onChanged: (_) {
+                    if (_phoneError != null) {
+                      setState(() {
+                        _phoneError = validatePhoneInput(
+                          _phoneController.text.trim(),
+                        );
+                      });
+                    }
+                  },
+                  onSubmitted: (_) {
+                    if (!_otpSent) {
+                      _handleSendOtp();
+                    } else {
+                      _otpFocus.requestFocus();
+                    }
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (_phoneError != null) ...[
+          const SizedBox(height: 4),
+          Padding(
+            padding: const EdgeInsets.only(left: 12),
+            child: Text(
+              _phoneError!,
+              style: GoogleFonts.barlow(
+                color: Colors.redAccent,
+                fontSize: 11,
+                fontWeight: FontWeight.w400,
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
   Widget _buildTextField({
     required TextEditingController controller,
     required String hint,
@@ -562,6 +825,7 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
     String? errorText,
     bool readOnly = false,
     TextInputType? keyboardType,
+    List<TextInputFormatter>? inputFormatters,
     ValueChanged<String>? onChanged,
     ValueChanged<String>? onSubmitted,
   }) {
@@ -579,6 +843,7 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
           focusNode: focusNode,
           readOnly: readOnly,
           keyboardType: keyboardType,
+          inputFormatters: inputFormatters,
           textInputAction: TextInputAction.next,
           style: GoogleFonts.barlow(color: textColor),
           onChanged: onChanged,

@@ -2,38 +2,142 @@ import 'package:dio/dio.dart';
 
 import 'package:pawffy/core/networks/dio_client.dart';
 import 'package:pawffy/core/networks/api_constants.dart';
+import '../models/auth_api_exception.dart';
 import '../models/auth_response_model.dart';
 import 'package:pawffy/features/auth/data/models/user_model.dart';
 
 class AuthService {
   final Dio _dio = DioClient.dio;
 
-  Future<AuthResponseModel> login({
-    required String accessToken,
+  AuthApiException _toApiException(DioException e, String fallbackMessage) {
+    final statusCode = e.response?.statusCode;
+    final body = e.response?.data;
+
+    String message = fallbackMessage;
+    int? retryAfterSeconds;
+
+    if (body is Map) {
+      final serverMessage = body['message'];
+      if (serverMessage is String && serverMessage.trim().isNotEmpty) {
+        message = serverMessage.trim();
+      }
+      final data = body['data'];
+      if (data is Map) {
+        final retryRaw = data['retryAfterSeconds'];
+        if (retryRaw is num) {
+          retryAfterSeconds = retryRaw.toInt();
+        } else if (retryRaw is String) {
+          retryAfterSeconds = int.tryParse(retryRaw);
+        }
+      }
+    }
+
+    if (retryAfterSeconds == null && statusCode == 429) {
+      final headerVal = e.response?.headers.value('retry-after');
+      if (headerVal != null) {
+        retryAfterSeconds = int.tryParse(headerVal);
+      }
+    }
+
+    if (body is! Map) {
+      if (statusCode == 502) {
+        message = 'Could not send the verification SMS. Try again.';
+      } else if (statusCode == 503) {
+        message = 'SMS delivery is not configured.';
+      } else if (e.type == DioExceptionType.connectionTimeout ||
+          e.type == DioExceptionType.receiveTimeout ||
+          e.type == DioExceptionType.sendTimeout) {
+        message = 'Request timed out. Please try again.';
+      } else if (e.type == DioExceptionType.connectionError) {
+        message = 'No internet connection. Please check your network.';
+      }
+    }
+
+    return AuthApiException(
+      message: message,
+      statusCode: statusCode,
+      retryAfterSeconds: retryAfterSeconds,
+    );
+  }
+
+  /// Sends a 6-digit OTP SMS via the Pawffy backend (Brevo).
+  /// Never reads or depends on `data.otp`.
+  Future<String> sendOtp({required String phone}) async {
+    try {
+      final response = await _dio.post(
+        ApiConstants.otpSend,
+        data: {'phone': phone},
+      );
+      final body = response.data;
+      if (body is Map && body['message'] is String) {
+        return body['message'] as String;
+      }
+      return 'OTP sent to your phone.';
+    } on DioException catch (e) {
+      throw _toApiException(e, 'Failed to send OTP. Please try again.');
+    }
+  }
+
+  /// Verifies the 6-digit OTP string (preserving leading zeros) and returns
+  /// the single-use `phoneVerificationToken` to hold in memory only.
+  Future<String> verifyOtp({
+    required String phone,
+    required String otp,
   }) async {
     try {
       final response = await _dio.post(
+        ApiConstants.otpVerify,
+        data: {'phone': phone, 'otp': otp},
+      );
+      final body = response.data;
+      final token = body is Map && body['data'] is Map
+          ? body['data']['phoneVerificationToken']
+          : null;
+      if (token is! String || token.isEmpty) {
+        throw const AuthApiException(
+          message: 'Phone verification failed. Please request a new OTP.',
+        );
+      }
+      return token;
+    } on DioException catch (e) {
+      throw _toApiException(e, 'Invalid or expired OTP');
+    }
+  }
+
+  /// Exchanges `phoneVerificationToken` for an app JWT (returning vendor / customer).
+  Future<AuthResponseModel> login({
+    required String phoneVerificationToken,
+    String? name,
+    String? email,
+  }) async {
+    try {
+      final payload = <String, dynamic>{
+        'phoneVerificationToken': phoneVerificationToken,
+        if (name != null && name.isNotEmpty) 'name': name,
+        if (email != null && email.isNotEmpty) 'email': email,
+      };
+      final response = await _dio.post(
         ApiConstants.session,
-        data: {'accessToken': accessToken},
+        data: payload,
       );
 
       return AuthResponseModel.fromJson(response.data);
     } on DioException catch (e) {
-      throw Exception(e.response?.data['message'] ?? 'Login failed');
-    } catch (e) {
-      rethrow;
+      throw _toApiException(e, 'Login failed');
     }
   }
 
+  /// Registers a brand-new vendor using `phoneVerificationToken`.
+  /// Never call `/api/auth/session` before this for a new vendor.
   Future<AuthResponseModel> register({
     required String name,
     required String email,
-    required String accessToken,
+    required String phoneVerificationToken,
     required bool acceptTerms,
   }) async {
     try {
       final payload = {
-        'accessToken': accessToken,
+        'phoneVerificationToken': phoneVerificationToken,
         'name': name,
         'email': email,
         'acceptTerms': acceptTerms,
@@ -43,9 +147,7 @@ class AuthService {
 
       return AuthResponseModel.fromJson(response.data);
     } on DioException catch (e) {
-      throw Exception(e.response?.data['message'] ?? 'Registration failed');
-    } catch (e) {
-      rethrow;
+      throw _toApiException(e, 'Registration failed');
     }
   }
 
@@ -58,7 +160,7 @@ class AuthService {
 
       return UserModel.fromJson(response.data['data']);
     } on DioException catch (e) {
-      throw Exception(e.response?.data['message'] ?? 'Failed to fetch profile');
+      throw _toApiException(e, 'Failed to fetch profile');
     }
   }
 
@@ -76,9 +178,7 @@ class AuthService {
 
       return response.data['data']['token'] as String;
     } on DioException catch (e) {
-      throw Exception(
-        e.response?.data['message'] ?? 'Failed to change password',
-      );
+      throw _toApiException(e, 'Failed to change password');
     }
   }
 
@@ -91,7 +191,7 @@ class AuthService {
       return response.data['message'] as String? ??
           'Password reset link sent to your email';
     } on DioException catch (e) {
-      throw Exception(e.response?.data['message'] ?? 'Forgot password failed');
+      throw _toApiException(e, 'Forgot password failed');
     }
   }
 
@@ -102,7 +202,7 @@ class AuthService {
         options: Options(headers: {'Authorization': 'Bearer $token'}),
       );
     } on DioException catch (e) {
-      throw Exception(e.response?.data['message'] ?? 'Logout failed');
+      throw _toApiException(e, 'Logout failed');
     }
   }
 
@@ -121,9 +221,7 @@ class AuthService {
         options: Options(headers: {'Authorization': 'Bearer $token'}),
       );
     } on DioException catch (e) {
-      throw Exception(
-        e.response?.data['message'] ?? 'Failed to request email change',
-      );
+      throw _toApiException(e, 'Failed to request email change');
     }
   }
 
@@ -140,12 +238,11 @@ class AuthService {
       );
       return response.data['data']['token'] as String;
     } on DioException catch (e) {
-      throw Exception(
-        e.response?.data['message'] ?? 'Email verification failed',
-      );
+      throw _toApiException(e, 'Email verification failed');
     }
   }
 
+  /// Sends a Brevo SMS OTP to `newPhone`. Never reads `data.otp`.
   Future<void> requestPhoneChange({
     required String newPhone,
     required String token,
@@ -157,12 +254,12 @@ class AuthService {
         options: Options(headers: {'Authorization': 'Bearer $token'}),
       );
     } on DioException catch (e) {
-      throw Exception(
-        e.response?.data['message'] ?? 'Failed to request phone change',
-      );
+      throw _toApiException(e, 'Failed to request phone change');
     }
   }
 
+  /// Confirms the 6-digit SMS OTP string and returns a fresh JWT
+  /// (which must replace the saved token because `tokenVersion` increments).
   Future<String> verifyPhoneChange({
     required String newPhone,
     required String otp,
@@ -176,9 +273,7 @@ class AuthService {
       );
       return response.data['data']['token'] as String;
     } on DioException catch (e) {
-      throw Exception(
-        e.response?.data['message'] ?? 'Phone verification failed',
-      );
+      throw _toApiException(e, 'Phone verification failed');
     }
   }
 }

@@ -2,6 +2,8 @@ class ApiConstants {
   static const String baseUrl = 'https://pawffy-backend-tgd9.onrender.com';
 
   // Auth
+  static const String otpSend = '/api/auth/otp/send';
+  static const String otpVerify = '/api/auth/otp/verify';
   static const String session = '/api/auth/session';
   static const String register = '/api/auth/vendor/register';
   static const String me = '/api/auth/me';
