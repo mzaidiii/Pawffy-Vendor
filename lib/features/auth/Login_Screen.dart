@@ -22,15 +22,14 @@ class LoginScreen extends ConsumerStatefulWidget {
 }
 
 class _LoginScreenState extends ConsumerState<LoginScreen> {
-  final _phoneController = TextEditingController();
+  final _emailController = TextEditingController();
   final _otpController = TextEditingController();
-  final _phoneFocus = FocusNode();
+  final _emailFocus = FocusNode();
   final _otpFocus = FocusNode();
 
-  Country _selectedCountry = kCountries.first;
-  String _lastSentPhone = '';
+  String _lastSentEmail = '';
   // Held in memory only — never persisted to secure storage or disk.
-  String? _phoneVerificationToken;
+  String? _emailVerificationToken;
 
   Timer? _resendTimer;
   int _resendSeconds = 0;
@@ -38,26 +37,20 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   bool _otpSent = false;
   bool _isLoading = false;
 
-  String? _phoneError;
+  String? _emailError;
   String? _otpError;
 
   @override
   void initState() {
     super.initState();
-    _phoneFocus.addListener(_onFocusChange);
-  }
-
-  void _onFocusChange() {
-    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
     _resendTimer?.cancel();
-    _phoneFocus.removeListener(_onFocusChange);
-    _phoneController.dispose();
+    _emailController.dispose();
     _otpController.dispose();
-    _phoneFocus.dispose();
+    _emailFocus.dispose();
     _otpFocus.dispose();
     super.dispose();
   }
@@ -80,10 +73,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     });
   }
 
-  void _resetToPhoneStep() {
+  void _resetToEmailStep() {
     setState(() {
       _otpSent = false;
-      _phoneVerificationToken = null;
+      _lastSentEmail = '';
+      _emailVerificationToken = null;
       _otpController.clear();
       _otpError = null;
     });
@@ -166,32 +160,29 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   Future<void> _handleSendOtp({bool isResend = false}) async {
     if (_resendSeconds > 0 && isResend) return;
 
-    final phoneText = _otpSent && _lastSentPhone.isNotEmpty
-        ? _lastSentPhone
-        : formatToE164(
-            _phoneController.text.trim(),
-            dialCode: _selectedCountry.dialCode,
-          );
+    final email = _otpSent && isResend && _lastSentEmail.isNotEmpty
+        ? _lastSentEmail
+        : _emailController.text.trim();
 
-    if (!_otpSent) {
-      final error = validatePhoneInput(_phoneController.text.trim());
-      setState(() => _phoneError = error);
+    if (!_otpSent || !isResend) {
+      final error = validateEmailInput(email);
+      setState(() => _emailError = error);
       if (error != null) return;
     }
 
     setState(() => _isLoading = true);
 
     try {
-      final msg = await ref
+      final result = await ref
           .read(authControllerProvider.notifier)
-          .sendOtp(phone: phoneText);
+          .sendOtp(email: email);
 
       if (!mounted) return;
 
-      _showSnackBar(msg, isError: false);
+      _showSnackBar(result.message, isError: false);
       setState(() {
-        _lastSentPhone = phoneText;
-        _phoneVerificationToken = null; // New send invalidates previous token
+        _lastSentEmail = result.email;
+        _emailVerificationToken = null; // New send invalidates previous token
         _otpSent = true;
         _otpController.clear();
         _otpError = null;
@@ -200,7 +191,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       _otpFocus.requestFocus();
     } on AuthApiException catch (e) {
       if (!mounted) return;
-      if (e.isRateLimited && e.retryAfterSeconds != null) {
+      if (e.isRateLimited &&
+          !e.isTooManyLoginAttempts &&
+          e.retryAfterSeconds != null) {
         _startResendCooldown(e.retryAfterSeconds!);
       }
       _showSnackBar(e.message, isError: true);
@@ -216,7 +209,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   }
 
   Future<void> _handleVerifyAndLogin() async {
-    String? verificationToken = _phoneVerificationToken;
+    String? verificationToken = _emailVerificationToken;
 
     if (verificationToken == null) {
       final otp = _otpController.text.trim();
@@ -229,40 +222,40 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
     try {
       if (verificationToken == null) {
-        final phone = _lastSentPhone.isNotEmpty
-            ? _lastSentPhone
-            : formatToE164(
-                _phoneController.text.trim(),
-                dialCode: _selectedCountry.dialCode,
-              );
+        final email = _lastSentEmail.isNotEmpty
+            ? _lastSentEmail
+            : _emailController.text.trim();
         verificationToken = await ref
             .read(authControllerProvider.notifier)
-            .verifyOtp(phone: phone, otp: _otpController.text.trim());
-        _phoneVerificationToken = verificationToken;
+            .verifyOtp(email: email, otp: _otpController.text.trim());
+        _emailVerificationToken = verificationToken;
       }
 
+      // Omit `email` — backend derives it from `emailVerificationToken`.
       final response = await ref
           .read(authControllerProvider.notifier)
-          .login(phoneVerificationToken: verificationToken);
+          .login(emailVerificationToken: verificationToken);
 
-      _phoneVerificationToken = null;
+      _emailVerificationToken = null;
 
       if (!mounted) return;
 
       if (response.user.role == 'partner') {
         await _routeAuthenticatedPartner();
       } else {
-        _resetToPhoneStep();
+        _resetToEmailStep();
         _showSnackBar(
-          'This phone number is registered as a customer account. Please sign in with a partner account.',
+          'This email address is registered as a customer account. Please sign in with a partner account.',
           isError: true,
         );
       }
     } on AuthApiException catch (e) {
       if (!mounted) return;
       if (e.isUnauthorized || e.isTooManyOtpAttempts) {
-        _resetToPhoneStep();
-      } else if (e.isRateLimited && e.retryAfterSeconds != null) {
+        _resetToEmailStep();
+      } else if (e.isRateLimited &&
+          !e.isTooManyLoginAttempts &&
+          e.retryAfterSeconds != null) {
         _startResendCooldown(e.retryAfterSeconds!);
       }
       _showSnackBar(e.message, isError: true);
@@ -355,15 +348,59 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
                 SizedBox(height: size.height * 0.08),
 
-                // Phone number field with country dropdown
-                _buildPhoneField(
+                // Email address field
+                _buildTextField(
+                  controller: _emailController,
+                  focusNode: _emailFocus,
+                  hint: 'Email address',
+                  icon: Icons.mail_outline,
+                  errorText: _emailError,
+                  keyboardType: TextInputType.emailAddress,
+                  readOnly: _isLoading,
                   isDark: isDark,
-                  readOnly: _otpSent && !_isLoading,
+                  onChanged: (value) {
+                    final normalized = value.trim().toLowerCase();
+                    final emailChanged =
+                        (_otpSent || _emailVerificationToken != null) &&
+                        normalized != _lastSentEmail.trim().toLowerCase();
+                    setState(() {
+                      if (emailChanged) {
+                        _otpSent = false;
+                        _lastSentEmail = '';
+                        _emailVerificationToken = null;
+                        _otpController.clear();
+                        _otpError = null;
+                      }
+                      if (_emailError != null) {
+                        _emailError = validateEmailInput(value);
+                      }
+                    });
+                  },
+                  onSubmitted: (_) {
+                    if (!_otpSent) {
+                      _handleSendOtp();
+                    } else {
+                      _otpFocus.requestFocus();
+                    }
+                  },
                 ),
                 const SizedBox(height: 14),
 
                 // OTP verification code field (revealed once OTP is sent)
                 if (_otpSent) ...[
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 4, bottom: 10),
+                      child: Text(
+                        'Enter the 6-digit verification code sent to $_lastSentEmail',
+                        style: GoogleFonts.barlow(
+                          color: Colors.white70,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  ),
                   _buildTextField(
                     controller: _otpController,
                     focusNode: _otpFocus,
@@ -410,9 +447,14 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         ),
                       ),
                       GestureDetector(
-                        onTap: _isLoading ? null : _resetToPhoneStep,
+                        onTap: _isLoading
+                            ? null
+                            : () {
+                                _resetToEmailStep();
+                                _emailFocus.requestFocus();
+                              },
                         child: Text(
-                          'Change phone number?',
+                          'Change email?',
                           style: GoogleFonts.barlow(
                             color: const Color(0xFFE85D04),
                             fontSize: 13,
@@ -474,7 +516,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         ),
                 ),
 
-                // Terms + consent text (phone entry step only)
+                // Terms + consent text (email entry step only)
                 if (!_otpSent) ...[
                   const SizedBox(height: 16),
                   Padding(
@@ -518,7 +560,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                           ),
                           const TextSpan(
                             text:
-                                '. You consent to receive SMS verification codes from ThePawffy. Message frequency varies. Message & data rates may apply.',
+                                '. You consent to receive email verification codes from ThePawffy.',
                           ),
                         ],
                       ),
@@ -566,138 +608,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           ),
         ),
       ),
-    );
-  }
-
-  Widget _buildPhoneField({required bool isDark, bool readOnly = false}) {
-    final fillColor = isDark
-        ? const Color(0xFF232323)
-        : const Color(0xFFF2F2F2);
-    final textColor = isDark ? Colors.white : Colors.black87;
-    final hintColor = Colors.grey;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          decoration: BoxDecoration(
-            color: fillColor,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: _phoneError != null
-                  ? Colors.redAccent
-                  : (_phoneFocus.hasFocus
-                      ? const Color(0xFFE85D04)
-                      : Colors.transparent),
-              width: _phoneError != null ? 1.2 : 1.5,
-            ),
-          ),
-          padding: const EdgeInsets.only(left: 12, right: 12),
-          child: Row(
-            children: [
-              // Country Code Dropdown (flag + dial code)
-              DropdownButtonHideUnderline(
-                child: DropdownButton<Country>(
-                  value: _selectedCountry,
-                  isDense: true,
-                  dropdownColor: const Color(0xFF232323),
-                  borderRadius: BorderRadius.circular(12),
-                  menuMaxHeight: 350,
-                  icon: const Icon(
-                    Icons.keyboard_arrow_down_rounded,
-                    color: Colors.grey,
-                    size: 18,
-                  ),
-                  items: kCountries.map((country) {
-                    return DropdownMenuItem<Country>(
-                      value: country,
-                      child: Text(
-                        '${countryFlag(country.code)}  ${country.dialCode}',
-                        style: GoogleFonts.barlow(
-                          color: Colors.white,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                  onChanged: readOnly
-                      ? null
-                      : (val) {
-                          if (val != null) {
-                            setState(() => _selectedCountry = val);
-                          }
-                        },
-                ),
-              ),
-              Container(
-                height: 22,
-                width: 1,
-                color: Colors.grey.withValues(alpha: 0.3),
-                margin: const EdgeInsets.symmetric(horizontal: 10),
-              ),
-              // Phone Input Field
-              Expanded(
-                child: TextField(
-                  controller: _phoneController,
-                  focusNode: _phoneFocus,
-                  readOnly: readOnly,
-                  keyboardType: TextInputType.phone,
-                  textInputAction: TextInputAction.done,
-                  style: GoogleFonts.barlow(color: textColor, fontSize: 14),
-                  decoration: InputDecoration(
-                    hintText: 'Phone number',
-                    hintStyle: GoogleFonts.barlow(
-                      color: hintColor,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w400,
-                    ),
-                    filled: false,
-                    fillColor: Colors.transparent,
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                    disabledBorder: InputBorder.none,
-                    errorBorder: InputBorder.none,
-                    focusedErrorBorder: InputBorder.none,
-                    contentPadding: const EdgeInsets.symmetric(vertical: 16),
-                  ),
-                  onChanged: (_) {
-                    if (_phoneError != null) {
-                      setState(() {
-                        _phoneError = validatePhoneInput(
-                          _phoneController.text.trim(),
-                        );
-                      });
-                    }
-                  },
-                  onSubmitted: (_) {
-                    if (!_otpSent) {
-                      _handleSendOtp();
-                    } else {
-                      _otpFocus.requestFocus();
-                    }
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
-        if (_phoneError != null) ...[
-          const SizedBox(height: 4),
-          Padding(
-            padding: const EdgeInsets.only(left: 12),
-            child: Text(
-              _phoneError!,
-              style: GoogleFonts.barlow(
-                color: Colors.redAccent,
-                fontSize: 11,
-                fontWeight: FontWeight.w400,
-              ),
-            ),
-          ),
-        ],
-      ],
     );
   }
 

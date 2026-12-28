@@ -131,6 +131,15 @@ String? validatePhoneInput(String value) {
   return null;
 }
 
+/// Validates an email address input field.
+String? validateEmailInput(String value) {
+  final email = value.trim();
+  if (email.isEmpty) return 'Email is required';
+  final emailRegex = RegExp(r'^[\w\.\+\-]+@([\w\-]+\.)+[\w\-]{2,}$');
+  if (!emailRegex.hasMatch(email)) return 'Enter a valid email address';
+  return null;
+}
+
 /// Validates a 6-digit OTP code while keeping it as a string (preserving leading zeros).
 String? validateOtpCode(String value) {
   final code = value.trim();

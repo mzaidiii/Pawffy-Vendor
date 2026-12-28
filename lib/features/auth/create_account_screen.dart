@@ -32,10 +32,10 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
   final _otpFocus = FocusNode();
 
   Country _selectedCountry = kCountries.first;
-  String _lastSentPhone = '';
+  String _lastSentEmail = '';
   // Held in memory only — never persisted to secure storage or disk.
-  String? _phoneVerificationToken;
-  bool _emailConflictPending = false;
+  String? _emailVerificationToken;
+  bool _phoneConflictPending = false;
 
   Timer? _resendTimer;
   int _resendSeconds = 0;
@@ -95,8 +95,9 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
   void _resetToDetailsStep() {
     setState(() {
       _otpSent = false;
-      _phoneVerificationToken = null;
-      _emailConflictPending = false;
+      _lastSentEmail = '';
+      _emailVerificationToken = null;
+      _phoneConflictPending = false;
       _otpController.clear();
       _otpError = null;
     });
@@ -117,17 +118,16 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
     return null;
   }
 
-  String? _validateEmail(String value) {
-    if (value.trim().isEmpty) return 'Email is required';
-    final emailRegex = RegExp(r'^[\w\.\+\-]+@([\w\-]+\.)+[\w\-]{2,}$');
-    if (!emailRegex.hasMatch(value.trim())) return 'Enter a valid email address';
-    return null;
+  String? _validateOptionalPhone(String value) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return null;
+    return validatePhoneInput(trimmed);
   }
 
   bool _validateInitialInputs() {
     final nameErr = _validateName(_nameController.text);
-    final emailErr = _validateEmail(_emailController.text.trim());
-    final phoneErr = validatePhoneInput(_phoneController.text.trim());
+    final emailErr = validateEmailInput(_emailController.text.trim());
+    final phoneErr = _validateOptionalPhone(_phoneController.text.trim());
 
     setState(() {
       _nameError = nameErr;
@@ -192,27 +192,24 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
 
     if (!_otpSent && !_validateInitialInputs()) return;
 
-    final phone = _otpSent && _lastSentPhone.isNotEmpty
-        ? _lastSentPhone
-        : formatToE164(
-            _phoneController.text.trim(),
-            dialCode: _selectedCountry.dialCode,
-          );
+    final email = _otpSent && isResend && _lastSentEmail.isNotEmpty
+        ? _lastSentEmail
+        : _emailController.text.trim();
 
     setState(() => _isLoading = true);
 
     try {
-      final msg = await ref
+      final result = await ref
           .read(authControllerProvider.notifier)
-          .sendOtp(phone: phone);
+          .sendOtp(email: email);
 
       if (!mounted) return;
 
-      _showSnackBar(msg, isError: false);
+      _showSnackBar(result.message, isError: false);
       setState(() {
-        _lastSentPhone = phone;
-        _phoneVerificationToken = null; // New send invalidates previous token
-        _emailConflictPending = false;
+        _lastSentEmail = result.email;
+        _emailVerificationToken = null; // New send invalidates previous token
+        _phoneConflictPending = false;
         _otpSent = true;
         _otpController.clear();
         _otpError = null;
@@ -221,7 +218,9 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
       _otpFocus.requestFocus();
     } on AuthApiException catch (e) {
       if (!mounted) return;
-      if (e.isRateLimited && e.retryAfterSeconds != null) {
+      if (e.isRateLimited &&
+          !e.isTooManyLoginAttempts &&
+          e.retryAfterSeconds != null) {
         _startResendCooldown(e.retryAfterSeconds!);
       }
       _showSnackBar(e.message, isError: true);
@@ -238,15 +237,19 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
 
   Future<void> _handleVerifyAndRegister() async {
     final name = _nameController.text.trim();
-    final email = _emailController.text.trim();
+    final rawPhone = _phoneController.text.trim();
 
-    if (_emailConflictPending) {
-      final emailErr = _validateEmail(email);
-      setState(() => _emailError = emailErr);
-      if (emailErr != null) return;
+    if (_phoneConflictPending) {
+      final phoneErr = _validateOptionalPhone(rawPhone);
+      setState(() => _phoneError = phoneErr);
+      if (phoneErr != null) return;
     }
 
-    String? verificationToken = _phoneVerificationToken;
+    final optionalPhone = rawPhone.isEmpty
+        ? null
+        : formatToE164(rawPhone, dialCode: _selectedCountry.dialCode);
+
+    String? verificationToken = _emailVerificationToken;
 
     if (verificationToken == null) {
       final otp = _otpController.text.trim();
@@ -258,31 +261,28 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
     setState(() => _isLoading = true);
 
     try {
-      // Step 2: Verify OTP to get single-use in-memory phoneVerificationToken.
+      // Step 2: Verify OTP via email to get single-use in-memory emailVerificationToken.
       if (verificationToken == null) {
-        final phone = _lastSentPhone.isNotEmpty
-            ? _lastSentPhone
-            : formatToE164(
-                _phoneController.text.trim(),
-                dialCode: _selectedCountry.dialCode,
-              );
+        final email = _lastSentEmail.isNotEmpty
+            ? _lastSentEmail
+            : _emailController.text.trim();
         verificationToken = await ref
             .read(authControllerProvider.notifier)
-            .verifyOtp(phone: phone, otp: _otpController.text.trim());
-        _phoneVerificationToken = verificationToken;
+            .verifyOtp(email: email, otp: _otpController.text.trim());
+        _emailVerificationToken = verificationToken;
       }
 
-      // Step 3b: Brand-new vendor calls /api/auth/vendor/register directly.
+      // Step 3: Brand-new vendor calls /api/auth/vendor/register directly.
       // Never call /api/auth/session before register for a new vendor.
       await ref.read(authControllerProvider.notifier).register(
             name: name,
-            email: email,
-            phoneVerificationToken: verificationToken,
+            emailVerificationToken: verificationToken,
+            phone: optionalPhone,
             acceptTerms: _acceptTerms,
           );
 
-      _phoneVerificationToken = null;
-      _emailConflictPending = false;
+      _emailVerificationToken = null;
+      _phoneConflictPending = false;
 
       if (!mounted) return;
 
@@ -294,22 +294,22 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
     } on AuthApiException catch (e) {
       if (!mounted) return;
 
-      if (e.isEmailConflict) {
-        // Phone proof is still valid — keep _phoneVerificationToken and let user retry with another email.
+      if (e.isPhoneConflict) {
+        // Email proof is still valid — keep _emailVerificationToken and let user edit or clear phone.
         setState(() {
-          _emailConflictPending = true;
-          _emailError = e.message;
+          _phoneConflictPending = true;
+          _phoneError = e.message;
         });
-        _emailFocus.requestFocus();
+        _phoneFocus.requestFocus();
         _showSnackBar(e.message, isError: true);
-      } else if (e.isPhoneConflict && _phoneVerificationToken != null) {
-        // Phone already exists — consume the same phoneVerificationToken via /api/auth/session.
+      } else if (e.isEmailConflict && _emailVerificationToken != null) {
+        // Email already exists — consume the same emailVerificationToken via /api/auth/session.
         try {
           final sessionRes = await ref
               .read(authControllerProvider.notifier)
-              .login(phoneVerificationToken: _phoneVerificationToken!);
-          _phoneVerificationToken = null;
-          _emailConflictPending = false;
+              .login(emailVerificationToken: _emailVerificationToken!);
+          _emailVerificationToken = null;
+          _phoneConflictPending = false;
 
           if (!mounted) return;
 
@@ -318,7 +318,7 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
           } else {
             _resetToDetailsStep();
             _showSnackBar(
-              'This phone number is already registered as a customer account. Please use a different phone number.',
+              'This email address is already registered as a customer account. Please use a different email address.',
               isError: true,
             );
           }
@@ -332,7 +332,9 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
       } else if (e.isUnauthorized || e.isTooManyOtpAttempts) {
         _resetToDetailsStep();
         _showSnackBar(e.message, isError: true);
-      } else if (e.isRateLimited && e.retryAfterSeconds != null) {
+      } else if (e.isRateLimited &&
+          !e.isTooManyLoginAttempts &&
+          e.retryAfterSeconds != null) {
         _startResendCooldown(e.retryAfterSeconds!);
         _showSnackBar(e.message, isError: true);
       } else {
@@ -434,7 +436,7 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
                 ),
                 const SizedBox(height: 14),
 
-                // Email field (stays editable if email 409 conflict occurred)
+                // Email field (changing email clears emailVerificationToken and resets to SEND OTP)
                 _buildTextField(
                   controller: _emailController,
                   focusNode: _emailFocus,
@@ -443,34 +445,54 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
                   errorText: _emailError,
                   keyboardType: TextInputType.emailAddress,
                   isDark: isDark,
-                  readOnly: _otpSent && !_emailConflictPending && !_isLoading,
-                  onChanged: (_) {
-                    if (_emailError != null) {
-                      setState(
-                        () =>
-                            _emailError = _validateEmail(_emailController.text),
-                      );
-                    }
+                  readOnly: _isLoading,
+                  onChanged: (value) {
+                    final normalized = value.trim().toLowerCase();
+                    final emailChanged =
+                        (_otpSent ||
+                            _emailVerificationToken != null ||
+                            _phoneConflictPending) &&
+                        normalized != _lastSentEmail.trim().toLowerCase();
+                    setState(() {
+                      if (emailChanged) {
+                        _otpSent = false;
+                        _lastSentEmail = '';
+                        _emailVerificationToken = null;
+                        _phoneConflictPending = false;
+                        _otpController.clear();
+                        _otpError = null;
+                      }
+                      if (_emailError != null) {
+                        _emailError = validateEmailInput(value);
+                      }
+                    });
                   },
-                  onSubmitted: (_) {
-                    if (_emailConflictPending) {
-                      _handleVerifyAndRegister();
-                    } else {
-                      _phoneFocus.requestFocus();
-                    }
-                  },
+                  onSubmitted: (_) => _phoneFocus.requestFocus(),
                 ),
                 const SizedBox(height: 14),
 
-                // Phone field with country dropdown
+                // Optional phone field with country dropdown (stays editable if phone 409 conflict occurred)
                 _buildPhoneField(
                   isDark: isDark,
-                  readOnly: _otpSent && !_isLoading,
+                  readOnly: _otpSent && !_phoneConflictPending && !_isLoading,
                 ),
                 const SizedBox(height: 14),
 
                 // OTP verification code field (revealed once OTP is sent)
-                if (_otpSent && !_emailConflictPending) ...[
+                if (_otpSent && !_phoneConflictPending) ...[
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 4, bottom: 10),
+                      child: Text(
+                        'Enter the 6-digit verification code sent to $_lastSentEmail',
+                        style: GoogleFonts.barlow(
+                          color: Colors.white70,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  ),
                   _buildTextField(
                     controller: _otpController,
                     focusNode: _otpFocus,
@@ -499,7 +521,7 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      if (!_emailConflictPending)
+                      if (!_phoneConflictPending)
                         GestureDetector(
                           onTap: (_isLoading || _resendSeconds > 0)
                               ? null
@@ -518,12 +540,14 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
                           ),
                         )
                       else
-                        Text(
-                          'Phone verified — enter a different email',
-                          style: GoogleFonts.barlow(
-                            color: AppColors.success,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
+                        Flexible(
+                          child: Text(
+                            'Email verified — edit or clear phone',
+                            style: GoogleFonts.barlow(
+                              color: AppColors.success,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
                       GestureDetector(
@@ -632,8 +656,8 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
                             Text(
-                              _emailConflictPending
-                                  ? 'RETRY REGISTRATION'
+                              _phoneConflictPending
+                                  ? 'CONTINUE'
                                   : (_otpSent
                                       ? 'VERIFY & REGISTER'
                                       : (_resendSeconds > 0
@@ -761,7 +785,7 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
                   textInputAction: TextInputAction.done,
                   style: GoogleFonts.barlow(color: textColor, fontSize: 14),
                   decoration: InputDecoration(
-                    hintText: 'Phone number',
+                    hintText: 'Phone number (optional)',
                     hintStyle: GoogleFonts.barlow(
                       color: hintColor,
                       fontSize: 14,
@@ -780,14 +804,16 @@ class _CreateAccountScreenState extends ConsumerState<CreateAccountScreen> {
                   onChanged: (_) {
                     if (_phoneError != null) {
                       setState(() {
-                        _phoneError = validatePhoneInput(
+                        _phoneError = _validateOptionalPhone(
                           _phoneController.text.trim(),
                         );
                       });
                     }
                   },
                   onSubmitted: (_) {
-                    if (!_otpSent) {
+                    if (_phoneConflictPending) {
+                      _handleVerifyAndRegister();
+                    } else if (!_otpSent) {
                       _handleSendOtp();
                     } else {
                       _otpFocus.requestFocus();
